@@ -219,6 +219,11 @@ function ldif() {
     trap 'rm -f "$tmpfile"' EXIT
     interpolate <"$file" >"$tmpfile"
     "ldap$action" -H ldapi:/// "${@:1:${#}-1}" -f "$tmpfile" 2>&1 | log INFO
+    if [[ $? -eq 13 ]]; then
+      log WARNING "ldap${action}: confidentiality required"
+    elif [[ $? -eq 53 ]]; then
+      log WARNING "ldap${action}: authentication required"
+    fi
   )
 }
 
@@ -274,6 +279,13 @@ function prestart_slapd() {
         if ldapwhoami -Q -Y EXTERNAL -H ldapi:/// >/dev/null 2>&1; then
           log INFO "slapd started (pid $pid)"
           return 0
+        elif [[ $? -eq 13 ]]; then	# slapd tells us to use encryption, so it must have started
+          # TODO: SSF too low for unix socket connection
+          log WARNING "ldapwhoami: confidentiality required, slapd started (pid $pid)"
+          return 0
+        elif [[ $? -eq 53 ]]; then	# slapd tells us to authenticate, so it must have started
+          log WARNING "ldapwhoami: authentication required, slapd started (pid $pid)"
+          return 0
         fi
         sleep 0.5
       done
@@ -308,6 +320,11 @@ function prestart_slapd() {
       # bind while slapd is alive must not be interpreted as a stopped server.
       for _ in {1..20}; do
         if ! ldapwhoami -Q -Y EXTERNAL -H ldapi:/// >/dev/null 2>&1; then
+          if [[ $? -eq 13 ]] || [[ $? -eq 53 ]]; then
+            # slapd tells us to use encryption/authentication, so it must be still running
+            sleep 0.5
+            continue
+          fi
           log INFO "slapd stopped"
           rm -f "$PIDFILE"
           return 0
